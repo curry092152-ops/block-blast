@@ -1,0 +1,436 @@
+# =========================================================
+# A. 匯入模組
+# =========================================================
+import pygame, sys, random, os
+
+
+# =========================================================
+# B. pygame 初始化與視窗設定
+# =========================================================
+pygame.init()  # 啟動 pygame
+
+CELL = 40
+GRID = 10
+WIDTH, HEIGHT = 1000, 680
+
+screen = pygame.display.set_mode((WIDTH, HEIGHT))
+pygame.display.set_caption("Block Blast - Bomb & Lightning Edition")
+clock = pygame.time.Clock()
+
+
+# =========================================================
+# C. 顏色常數與字體設定
+# =========================================================
+COLOR_BG = (240, 242, 245)
+COLOR_BOARD = (255, 255, 255)
+COLOR_GRID = (230, 232, 235)
+COLOR_TEXT_MAIN = (44, 62, 80)
+COLOR_TEXT_SEC = (150, 150, 150)
+COLOR_GOLD = (255, 180, 0)
+COLOR_COMBO = (255, 80, 0)
+COLOR_LIGHTNING = (255, 255, 0)
+
+BLOCK_COLORS = [
+    (107, 203, 248),
+    (255, 107, 129),
+    (123, 237, 159),
+    (255, 165, 2),
+    (162, 155, 254),
+    (116, 185, 255)
+]
+
+# ---- 字體（有中文字體就用，沒有就 fallback）----
+try:
+    font_score = pygame.font.SysFont("Arial Black", 42)
+    font_label = pygame.font.SysFont("Microsoft JhengHei", 20, bold=True)
+    font_combo = pygame.font.SysFont("Arial Black", 50)
+    font_msg = pygame.font.SysFont("Microsoft JhengHei", 48, bold=True)
+except:
+    font_score = pygame.font.SysFont("Arial", 42, bold=True)
+    font_label = pygame.font.SysFont("Arial", 20, bold=True)
+    font_combo = pygame.font.SysFont("Arial", 50, bold=True)
+    font_msg = pygame.font.SysFont("Arial", 48, bold=True)
+
+
+# =========================================================
+# D. 版面配置與檔案常數
+# =========================================================
+BOARD_X, BOARD_Y = 60, 60
+UI_X = 620
+HOLDER_X = UI_X + 160
+HOLDER_Y_POS = [220, 390, 560]
+
+SCORE_FILE = "highscore.txt"
+
+
+# =========================================================
+# E. 全域狀態與特效用變數
+# =========================================================
+shake_amount = 0          # 畫面震動強度
+particles = []            # 粒子特效列表
+combo_popup = None        # Combo 文字特效
+
+
+# =========================================================
+# F. 分數讀取 / 儲存
+# =========================================================
+def load_high_score():
+    if os.path.exists(SCORE_FILE):
+        try:
+            with open(SCORE_FILE, "r") as f:
+                content = f.read().strip()
+                return int(content) if content else 0
+        except:
+            return 0
+    return 0
+
+
+def save_high_score(n):
+    try:
+        with open(SCORE_FILE, "w") as f:
+            f.write(str(n))
+    except:
+        pass
+
+
+# =========================================================
+# G. 特效與繪圖類別
+# =========================================================
+class ComboText:
+    def __init__(self, x, y, text="BOOM!"):
+        self.x = x
+        self.y = y
+        self.text = text
+        self.life = 60
+
+    def update(self):
+        self.y -= 1.2
+        self.life -= 1
+
+    def draw(self, surf):
+        alpha = min(255, self.life * 8)
+        t = font_combo.render(self.text, True, COLOR_COMBO)
+        t.set_alpha(alpha)
+        surf.blit(t, t.get_rect(center=(self.x, self.y)))
+
+
+class Particle:
+    def __init__(self, x, y, color, size=7):
+        self.x = x
+        self.y = y
+        self.color = color
+        self.vx = random.uniform(-8, 8)
+        self.vy = random.uniform(-10, 4)
+        self.life = 255
+        self.size = size
+
+    def update(self):
+        self.vy += 0.4
+        self.x += self.vx
+        self.y += self.vy
+        self.life -= 15
+
+    def draw(self, surf):
+        if self.life > 0:
+            s = pygame.Surface((self.size, self.size), pygame.SRCALPHA)
+            s.fill((*self.color, self.life))
+            surf.blit(s, (self.x, self.y))
+
+
+# =========================================================
+# H. 閃電圖示繪製函式
+# =========================================================
+def draw_lightning_icon(surf, cx, cy, size):
+    pts = [
+        (cx + size*0.1, cy - size*0.4),
+        (cx - size*0.3, cy + size*0.1),
+        (cx, cy + size*0.1),
+        (cx - size*0.1, cy + size*0.4),
+        (cx + size*0.3, cy - size*0.1),
+        (cx, cy - size*0.1)
+    ]
+    pygame.draw.polygon(surf, COLOR_LIGHTNING, pts)
+    pygame.draw.polygon(surf, (255, 255, 255), pts, 2)
+
+
+# =========================================================
+# I. 方塊形狀資料
+# =========================================================
+SHAPES = [
+    [[1, 1]],
+    [[1], [1]],
+    [[1, 1, 1]],
+    [[1], [1], [1]],
+    [[1, 1], [1, 1]],
+    [[1, 1, 1], [0, 1, 0]],
+    [[1, 1, 0], [0, 1, 1]],
+    [[1, 0], [1, 1]],
+    [[1, 1, 1, 1]]
+]
+
+
+# =========================================================
+# J. 棋盤資料結構初始化
+# =========================================================
+board = [[None for _ in range(GRID)] for _ in range(GRID)]
+
+
+# =========================================================
+# K. 遊戲狀態變數
+# =========================================================
+score = 0
+high_score = load_high_score()
+game_over = False
+
+pieces = []
+current_pos = []
+
+drag_idx = None
+offx, offy = 0, 0
+
+
+# =========================================================
+# L. 方塊生成 / 輔助函式
+# =========================================================
+def generate_pieces():
+    new_ps = []
+    for _ in range(3):
+        shape = random.choice(SHAPES)
+        color = random.choice(BLOCK_COLORS)
+        special_pos = None
+        special_type = None
+
+        rv = random.random()
+        if rv < 0.08:
+            special_type = "bomb"
+        elif rv < 0.16:
+            special_type = "lightning"
+
+        if special_type:
+            cells = [(r, c) for r in range(len(shape)) for c in range(len(shape[0])) if shape[r][c]]
+            if cells:
+                special_pos = random.choice(cells)
+
+        new_ps.append((shape, color, special_pos, special_type))
+    return new_ps
+
+
+def get_centered_pos(idx, shape):
+    sw = len(shape[0]) * CELL * 0.75
+    sh = len(shape) * CELL * 0.75
+    return (HOLDER_X - sw // 2, HOLDER_Y_POS[idx] - sh // 2)
+
+
+def check_dead():
+    for piece in pieces:
+        if piece is None:
+            continue
+        shape, _, _, _ = piece
+        for r in range(GRID - len(shape) + 1):
+            for c in range(GRID - len(shape[0]) + 1):
+                can_fit = True
+                for pr in range(len(shape)):
+                    for pc in range(len(shape[0])):
+                        if shape[pr][pc] and board[r+pr][c+pc] is not None:
+                            can_fit = False
+                if can_fit:
+                    return False
+    return True
+
+
+def reset_game():
+    global board, score, pieces, current_pos, drag_idx, game_over, particles, combo_popup, high_score
+    board = [[None for _ in range(GRID)] for _ in range(GRID)]
+    score = 0
+    high_score = load_high_score()
+    game_over = False
+    pieces = generate_pieces()
+    current_pos = [get_centered_pos(i, pieces[i][0]) for i in range(3)]
+    drag_idx = None
+    particles.clear()
+    combo_popup = None
+
+
+# =========================================================
+# M. 方塊繪製函式
+# =========================================================
+def draw_piece(shape, x, y, color, special_pos=None, special_type=None, scale=1.0, is_ghost=False):
+    s = CELL * scale
+    for r in range(len(shape)):
+        for c in range(len(shape[0])):
+            if shape[r][c]:
+                rect = (x + c*s, y + r*s, s-2, s-2)
+                draw_color = color if not is_ghost else (220, 220, 220, 100)
+                pygame.draw.rect(screen, draw_color, rect, border_radius=int(6*scale))
+
+                if special_pos == (r, c) and not is_ghost:
+                    cx, cy = x + c*s + s/2, y + r*s + s/2
+                    if special_type == "bomb":
+                        pygame.draw.circle(screen, (45, 52, 54), (int(cx), int(cy)), int(s/4))
+                        pygame.draw.circle(screen, (255, 255, 255), (int(cx), int(cy)), int(s/4), 2)
+                    elif special_type == "lightning":
+                        draw_lightning_icon(screen, cx, cy, s)
+
+
+# =========================================================
+# N. 遊戲初始化
+# =========================================================
+reset_game()
+
+
+# =========================================================
+# O. 主遊戲迴圈
+# =========================================================
+
+
+while True:
+
+    mx, my = pygame.mouse.get_pos() #滑鼠座標
+    if shake_amount > 0:
+        ox, oy = random.randint(-shake_amount, shake_amount), random.randint(-shake_amount, shake_amount) #偏移量
+        shake_amount -= 1
+    else: ox, oy = 0, 0 
+
+    screen.fill(COLOR_BG)
+
+    # 1. 繪製棋盤
+    pygame.draw.rect(screen, COLOR_BOARD, (BOARD_X + ox, BOARD_Y + oy, GRID*CELL, GRID*CELL), border_radius=5)
+    for r in range(GRID):
+        for c in range(GRID):
+            rect = (BOARD_X + c*CELL + 2 + ox, BOARD_Y + r*CELL + 2 + oy, CELL-4, CELL-4)
+            cell_data = board[r][c]
+            if cell_data:
+                # cell_data 現在格式: (color, special_type)
+                color, s_type = cell_data
+                pygame.draw.rect(screen, color, rect, border_radius=5)
+                if s_type == "bomb":
+                    pygame.draw.circle(screen, (45, 52, 54), (rect[0]+18, rect[1]+18), 8)
+                    pygame.draw.circle(screen, (255, 200, 0), (rect[0]+18, rect[1]+18), 8, 2)
+                elif s_type == "lightning":
+                    draw_lightning_icon(screen, rect[0]+18, rect[1]+18, CELL*0.8)
+            else:
+                pygame.draw.rect(screen, COLOR_GRID, rect, border_radius=5)
+
+    # 2. UI
+    screen.blit(font_label.render("BEST SCORE", True, COLOR_TEXT_SEC), (UI_X + 20, 40))
+    screen.blit(font_score.render(str(high_score), True, COLOR_GOLD), (UI_X + 20, 65))
+    screen.blit(font_label.render("CURRENT SCORE", True, COLOR_TEXT_SEC), (UI_X + 20, 140))
+    screen.blit(font_score.render(str(score), True, COLOR_TEXT_MAIN), (UI_X + 20, 165))
+
+    # 3. 事件處理
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT: pygame.quit(); sys.exit()
+        if not game_over:
+            if event.type == pygame.MOUSEBUTTONDOWN:
+                for i in range(3):
+                    if pieces[i]:
+                        shape, _, _, _ = pieces[i]
+                        w, h = len(shape[0])*CELL*0.75, len(shape)*CELL*0.75
+                        if pygame.Rect(current_pos[i][0], current_pos[i][1], w, h).collidepoint(mx, my): #檢查滑鼠座標是否在矩形之內
+                            drag_idx, offx, offy = i, mx - current_pos[i][0], my - current_pos[i][1]
+                            break
+            
+            if event.type == pygame.MOUSEBUTTONUP and drag_idx is not None:
+                gx, gy = round((current_pos[drag_idx][0] - BOARD_X) / CELL), round((current_pos[drag_idx][1] - BOARD_Y) / CELL) #四捨六入五取偶
+                shape, color, s_pos, s_type = pieces[drag_idx]
+                
+                if 0 <= gx <= GRID-len(shape[0]) and 0 <= gy <= GRID-len(shape):
+                    can = True
+                    for r in range(len(shape)):
+                        for c in range(len(shape[0])):
+                            if shape[r][c] and board[gy+r][gx+c] is not None: can = False
+                    
+                    if can:
+                        for r in range(len(shape)):
+                            for c in range(len(shape[0])):
+                                if shape[r][c]:
+                                    this_type = s_type if s_pos == (r, c) else None
+                                    board[gy+r][gx+c] = (color, this_type)
+                        pieces[drag_idx] = None
+                        
+                        # --- 消除判定邏輯 ---
+                        rows_to_clear = [r for r in range(GRID) if all(board[r])]
+                        cols_to_clear = [c for c in range(GRID) if all(board[r][c] is not None for r in range(GRID))]
+                        
+                        initial_clears = set()
+                        for r in rows_to_clear: 
+                            for c in range(GRID): initial_clears.add((r, c))
+                        for c in cols_to_clear:
+                            for r in range(GRID): initial_clears.add((r, c))
+
+                        final_clears = set(initial_clears)
+                        has_lightning = False
+                        bombs_tripped = 0
+
+                        for (r, c) in initial_clears:
+                            if board[r][c]:
+                                st = board[r][c][1]
+                                if st == "bomb":
+                                    bombs_tripped += 1
+                                    for br in range(r-1, r+2):
+                                        for bc in range(c-1, c+2):
+                                            if 0 <= br < GRID and 0 <= bc < GRID: final_clears.add((br, bc))
+                                elif st == "lightning":
+                                    has_lightning = True
+                                    # 閃電效果：清空整行與整列
+                                    for i in range(GRID):
+                                        final_clears.add((r, i))
+                                        final_clears.add((i, c))
+
+                        if final_clears:
+                            score += len(final_clears) * 10
+                            if score > high_score:
+                                high_score = score
+                                save_high_score(high_score)
+                            
+                            shake_amount = 5 + bombs_tripped * 10 + (15 if has_lightning else 0)
+                            msg = "LIGHTNING!" if has_lightning else f"BOOM! x{bombs_tripped}"
+                            combo_popup = ComboText(BOARD_X + 200, BOARD_Y + 200, msg)
+                            
+                            for r, c in final_clears:
+                                if board[r][c]:
+                                    for _ in range(5): particles.append(Particle(BOARD_X+c*CELL+20, BOARD_Y+r*CELL+20, board[r][c][0]))
+                                board[r][c] = None
+                        
+                        if all(p is None for p in pieces):
+                            pieces = generate_pieces()
+                            current_pos = [get_centered_pos(i, pieces[i][0]) for i in range(3)]
+                        if check_dead(): game_over = True
+                    else: current_pos[drag_idx] = get_centered_pos(drag_idx, pieces[drag_idx][0])
+                else: current_pos[drag_idx] = get_centered_pos(drag_idx, pieces[drag_idx][0])
+                drag_idx = None
+        else:
+            if event.type in [pygame.MOUSEBUTTONDOWN, pygame.KEYDOWN]: reset_game()
+
+    # 4. 繪製拖曳中的影子與方塊
+    if drag_idx is not None:
+        gx, gy = round((mx-offx-BOARD_X)/CELL), round((my-offy-BOARD_Y)/CELL)
+        s, c, sp, st = pieces[drag_idx]
+        if 0 <= gx <= GRID-len(s[0]) and 0 <= gy <= GRID-len(s):
+            draw_piece(s, BOARD_X+gx*CELL, BOARD_Y+gy*CELL, c, sp, st, is_ghost=True)
+
+    for p in particles[:]:
+        p.update(); p.draw(screen)
+        if p.life <= 0: particles.remove(p)
+    if combo_popup:
+        combo_popup.update(); combo_popup.draw(screen)
+        if combo_popup.life <= 0: combo_popup = None
+
+    for i in range(3):
+        if pieces[i] and i != drag_idx:
+            draw_piece(pieces[i][0], current_pos[i][0], current_pos[i][1], pieces[i][1], pieces[i][2], pieces[i][3], scale=0.75)
+    
+    if drag_idx is not None:
+        current_pos[drag_idx] = (mx - offx, my - offy)
+        draw_piece(pieces[drag_idx][0], current_pos[drag_idx][0], current_pos[drag_idx][1], pieces[drag_idx][1], pieces[drag_idx][2], pieces[drag_idx][3], scale=1.0)
+
+    if game_over:
+        overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA); overlay.fill((255, 255, 255, 210)); screen.blit(overlay, (0, 0))
+        msg_t = font_msg.render("GAME OVER", True, (255, 50, 50)); screen.blit(msg_t, (WIDTH//2 - msg_t.get_width()//2, HEIGHT//2 - 50))
+        retry_t = font_label.render("Click to Restart", True, COLOR_TEXT_SEC); screen.blit(retry_t, (WIDTH//2 - retry_t.get_width()//2, HEIGHT//2 + 50))
+
+    pygame.display.flip()
+    clock.tick(60)
+
+
+
